@@ -27,9 +27,19 @@ By default it runs in **demo mode** on fake data (`data/demo.db`): 235 made-up s
 `@example.edu` emails, dates relative to today, and a **↺ Reset demo** button. To use your real
 tracker, set `DEMO_MODE=false` in `.env` (data in `data/deploytrack.db`, never reset).
 
-On the **Import / Settings** tab, upload the tracker. In Excel, use *File → Save As → CSV*.
-The column names already match the current sheet. Rows without an ID are skipped. A user's email
-defaults to `NETID@uw.edu`. Shared `UWFTECH` devices get no email.
+On the **Import / Settings** tab, upload the tracker workbook (`.xlsx`) as it is. DeployTrack reads
+its **Master** tab, the one tab that keeps every phase current, and ignores the others. Master has no
+REQ#, Tech Assign or DubSupport tag columns, so those stay blank until you fill them in here.
+Accessories come from Master's Dock / Video Cables / Keyboard-Mouse Y/N columns. A CSV export of a
+tracker tab also works. Rows without an ID are skipped. A user's email defaults to `NETID@uw.edu`.
+Shared `UWFTECH` devices get no email. "Deployed" with *Old Device Returned = Yes* imports as
+**Complete**. "Ticket Created" is its own stage: the REQ# exists, but the user hasn't been emailed.
+
+The single-file web version (`web/dist/deploytrack.html`) runs on fake data. To build it with the
+real tracker instead, run `.venv/bin/python web/build.py --real "<tracker>.xlsx"`. That writes
+`web/dist/deploytrack-real.html` with the rows embedded, using the same import rules as above. AI is
+switched off on that page, so no staff data goes to an AI service. Edits stay in the viewer's browser.
+The file holds real names and NetIDs, so keep it out of git (`web/dist/` is ignored).
 
 Run the tests with `.venv/bin/python tests/test_flow.py && .venv/bin/python tests/test_ai_demo.py`.
 
@@ -98,11 +108,18 @@ Until then, use **Booked by phone / in person** (or the demo button) on the reco
 
 | Feature | Where | What it does |
 |---|---|---|
-| **Ask Purple** | header button | Plain-English questions ("Who in Phase 2 hasn't booked?", "What's on today?"). Deployment IDs in answers are clickable. |
+| **Ask Purple** | header button | Plain-English questions about the deployments ("Who in Phase 2 hasn't booked?", "What's on today?") or the device program ("Will my Surface dock work?", "Can I keep my old computer?"). Deployment IDs in answers are clickable. |
 | **Draft a personal follow-up** | record → Purple assist (Needs Scheduling) | Writes a nudge using the person's notes and history. You edit and click Send. |
 | **Interpret reply** | record → Purple assist | Paste a user's email reply. Suggests a status, an appointment time, a note and a reply. Nothing changes until you click **Apply**. |
 
 A person approves every AI action. Nothing is sent or changed by the AI on its own.
+
+Program questions are answered from the **MDP FAQ** in `app/faq.md`, converted from
+*MDP UWF FAQ V1 - Long Version.pdf*. When the FAQ changes, edit that file. `## ` starts a section,
+`### ` starts a question, and the text below a question is its answer. With AI connected, the whole
+FAQ goes with each question. Offline, Ask picks the best-matching FAQ answer by keyword, and
+questions about people, phases or statuses still go to the tracker data. `GET /api/faq?q=...` returns
+the closest FAQ entries, for Purple or other tools.
 
 ### Using Claude instead (works today)
 
@@ -157,6 +174,7 @@ Purple also needs a reachable address for DeployTrack, not `127.0.0.1`.
 ```
 app/main.py          API + serves the UI
 app/ai.py            Purple connection, prompts, offline fallback rules
+app/faq.md, faq.py   MDP FAQ text and the search Ask uses
 app/demo_data.py     fake dataset generator
 app/workflow.py      statuses, automations, email wording, reminders, to-do list
 app/integrations.py  email (outbox/SMTP) and ServiceNow (manual/email)

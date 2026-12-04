@@ -10,7 +10,7 @@ const initials = (n) => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map(
 const firstName = (n) => (n || "there").split(" ")[0];
 
 const state = { meta: null, rows: [], selected: new Set(), current: null, insights: null, lastFeedId: 0 };
-const ORDER = { "Verify": 0, "Follow Up": 0, "Replace": 1, "Needs Scheduling": 2, "Scheduled": 3, "Deployed": 4, "Complete": 5 };
+const ORDER = { "Verify": 0, "Follow Up": 0, "Replace": 1, "Ticket Created": 1, "Needs Scheduling": 2, "Scheduled": 3, "Deployed": 4, "Complete": 5 };
 
 function getKey() { try { return localStorage.getItem("dt-key") || ""; } catch { return ""; } }
 function setKey(k) { try { localStorage.setItem("dt-key", k); } catch {} }
@@ -278,6 +278,7 @@ setInterval(() => {
 /* ===================================================================== board */
 const BOARD = [
   { key: "ready", title: "Ready to send", statuses: ["Replace"] },
+  { key: "ticket", title: "Ticket created", statuses: ["Ticket Created"] },
   { key: "waiting", title: "Waiting on user", statuses: ["Needs Scheduling"], auto: "⚡ reminders on" },
   { key: "scheduled", title: "Scheduled", statuses: ["Scheduled"] },
   { key: "deployed", title: "Deployed", statuses: ["Deployed"] },
@@ -376,6 +377,7 @@ $("#bulkApply").addEventListener("click", () => guard(async () => {
 
 /* ===================================================================== drawer */
 const HINTS = {
+  "Ticket Created": "The REQ# exists but the user hasn't been emailed yet. Nothing is sent.",
   "Needs Scheduling": "Emails the user the Bookings link and adds a 'create ticket' to-do (if there's no REQ# yet). Reminders go out automatically if they don't book.",
   "Scheduled": "Normally set automatically when the user books. Sends a confirmation email if a date is set.",
   "Deployed": "If the old device is already marked returned, it moves straight to Complete.",
@@ -459,6 +461,7 @@ function nextStepText(d) {
   switch (d.status) {
     case "Verify": case "Follow Up": return "Confirm the user and device in DubSupport, then mark it ready to send.";
     case "Replace": return `Send ${fn} the scheduling request. DeployTrack emails the Bookings link, queues the ticket and starts the reminder clock.`;
+    case "Ticket Created": return `Ticket ${d.req_number ? "<b>" + esc(d.req_number) + "</b> " : ""}is created. Send ${esc(fn)} the scheduling request: DeployTrack emails the Bookings link and starts the reminder clock.`;
     case "Needs Scheduling": {
       const days = daysSince(d.scheduling_requested_at);
       if (d.escalated_at) return `<b>${esc(fn)} hasn't booked after ${d.reminder_count} reminders</b> (day ${days}). Their department contact was notified. Try a personal follow-up below.`;
@@ -509,7 +512,7 @@ function renderActions(d) {
   const a = [];
   const btn = (label, fn, cls = "") => a.push([label, fn, cls]);
   if (["Verify", "Follow Up"].includes(d.status)) btn("Mark ready to send", () => setStatus(d.id, "Replace"), "primary");
-  if (d.status === "Replace") btn("Send scheduling request", () => setStatus(d.id, "Needs Scheduling"), "primary");
+  if (["Replace", "Ticket Created"].includes(d.status)) btn("Send scheduling request", () => setStatus(d.id, "Needs Scheduling"), "primary");
   if (d.status === "Needs Scheduling") {
     if (state.meta.demo_mode) btn("Simulate a booking (demo)", () => simulateBooking(d), "primary");
     btn("Booked by phone / in person", () => manualBooking(d));
@@ -611,7 +614,7 @@ function mailCard(m) {
 const aiSrc = (p) => `<span class="src">${p === "offline" ? "Offline rules (no AI connected)" : "Written by " + esc(state.meta.ai.name) + " · review before sending"}</span>`;
 
 function renderAI(d) {
-  const relevant = ["Needs Scheduling", "Scheduled", "Replace", "Follow Up"].includes(d.status) && d.user_email;
+  const relevant = ["Needs Scheduling", "Scheduled", "Replace", "Ticket Created", "Follow Up"].includes(d.status) && d.user_email;
   $("#aiBox").classList.toggle("hidden", !relevant);
   $("#aiFollowup").classList.toggle("hidden", d.status !== "Needs Scheduling");
   $("#aiDraft").classList.add("hidden"); $("#aiSuggestion").classList.add("hidden");
@@ -676,7 +679,8 @@ async function applySuggestion(d, text) {
 
 /* ===================================================================== Ask panel */
 const CHIPS = ["Who in Phase 2 hasn't booked yet?", "What's on the schedule today and tomorrow?", "Who isn't responding to reminders?",
-  "Which old devices still need collecting?", "How is Phase 2 going?", "What tickets still need to be created?"];
+  "Which old devices still need collecting?", "How is Phase 2 going?", "What tickets still need to be created?",
+  "Will my Surface dock work with the new laptop?", "Can I keep my old computer as a backup?"];
 const askHistory = [];
 function openAsk() {
   $("#askPanel").classList.remove("hidden"); $("#scrim").classList.remove("hidden");
@@ -750,6 +754,7 @@ function buildSteps(dep) {
 }
 
 async function startPlay() {
+  if (!state.meta.demo_db) return toast("Play lifecycle only runs on demo data.", true);
   let dep = null;
   try {   // the server adds a fresh fictional person, so shared demos never run out
     const { id } = await api("/api/demo/play-record", { method: "POST" });
@@ -873,7 +878,8 @@ $("#resetDemo").addEventListener("click", () => {
     $("#modeBadges").innerHTML = b.join("");
     $$(".ai-name").forEach((el) => (el.textContent = ai.live ? ai.name : "AI"));
     $("#resetDemo").classList.toggle("hidden", !m.demo_db);
-    $("#askSub").textContent = ai.live ? `Answers from ${ai.name} using live deployment data.` : "Offline mode: built-in rules, not AI. Connect Purple or Claude in .env.";
+    $("#playBtn").classList.toggle("hidden", !m.demo_db);   // never walk a real person through the stages
+    $("#askSub").textContent = ai.live ? `Answers from ${ai.name} using live deployment data and the MDP FAQ.` : "Offline mode: answers come from built-in rules and the MDP FAQ, not AI. Connect Purple or Claude in .env.";
     $("#aiInfo").textContent = ai.live ? `Connected to ${ai.name}${ai.model ? " (" + ai.model + ")" : ""}.${ai.ready ? "" : " Missing credentials — see .env.example."}` : "Not connected. AI features use built-in rules. Set AI_PROVIDER in .env (purple via 'openai', or 'claude').";
     $("#bulkStatus").innerHTML = m.statuses.map((s) => `<option>${esc(s)}</option>`).join("");
     $("#outboxNote").textContent = m.email_mode === "smtp" ? "Every email the app has sent." : "Emails are saved here but not actually sent (EMAIL_MODE=outbox).";

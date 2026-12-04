@@ -1,8 +1,16 @@
 """Build the single-page web demo (web/dist/deploytrack.html) from the app's UI + web/backend.js.
 
 Run:  python3 web/build.py
+      python3 web/build.py --real tracker.xlsx  # (or .csv) also builds web/dist/deploytrack-real.html from the tracker
+
+The --real page holds staff names, NetIDs and serial numbers. Never commit it (web/dist/ is ignored).
 """
+import hashlib
+import json
+import os
 import re
+import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,7 +145,7 @@ js = must_replace(js, "(async function boot() {", '''function renderBadges() {
     (ai.live ? '<span class="badge live">AI: Claude</span>' : '<span class="badge warn" title="Claude isn\\'t available in this view, so AI features use built-in rules">AI: offline rules</span>');
   $$(".ai-name").forEach((el) => (el.textContent = ai.live ? ai.name : "AI"));
   $("#resetDemo").classList.remove("hidden");
-  $("#askSub").textContent = ai.live ? "Answers come from Claude, using this demo's data. The first question asks your permission." : "Claude isn't available here, so answers come from built-in rules.";
+  $("#askSub").textContent = ai.live ? "Answers come from Claude, using this demo's data and the MDP FAQ. The first question asks your permission." : "Claude isn't available here, so answers come from built-in rules and the MDP FAQ.";
   $("#aiInfo").textContent = ai.live
     ? "AI features use Claude on your own Claude account. The first AI action asks your permission. If you decline, they switch to built-in rules."
     : "Claude isn't available in this view (or permission was declined), so AI features use built-in rules. The real app connects to Purple or Claude.";
@@ -145,16 +153,25 @@ js = must_replace(js, "(async function boot() {", '''function renderBadges() {
 
 (async function boot() {
   Backend.init();''')
-js += '''
+AI_HOOKUP = '''
 // Light up real AI once the viewer's Claude app answers. Until then (or without it) the offline rules run.
 if (window.claude && window.claude.use) {
   window.claude.use("sample").then((fn) => { if (fn) { Backend.setSample(fn); if (state.meta) renderBadges(); } }).catch(() => {});
 }
 '''
+js_offline = js       # the real-data page stays on offline rules
+js += AI_HOOKUP
 for bad in ("prompt(", "confirm(", "/static/", "localStorage.getItem(\"dt-key"):
     assert bad not in js, f"leftover {bad} in js"
 
 backend = (ROOT / "web" / "backend.js").read_text()
+# The MDP FAQ for Ask, from app/faq.md, with the same word lists the server uses (app/faq.py).
+sys.path.insert(0, str(ROOT))
+from app import faq  # noqa: E402  (imports no settings, so --real can still point DB_PATH elsewhere)
+faq_data = {"entries": [{k: e[k] for k in ("section", "question", "answer")} for e in faq.entries()],
+            "stop": sorted(faq.STOP), "synonyms": faq.SYNONYMS, "contact": faq.CONTACT, "minScore": faq.MIN_SCORE}
+backend = must_replace(backend, 'const FAQ = { entries: [], stop: [], synonyms: {}, contact: "", minScore: 0.8 };',
+                       "const FAQ = " + json.dumps(faq_data, ensure_ascii=False).replace("</", "<\\/") + ";")
 page = f'''<title>DeployTrack</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -173,3 +190,77 @@ page = f'''<title>DeployTrack</title>
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT.write_text(page)
 print(f"wrote {OUT} ({len(page) // 1024} KB)")
+
+
+# ------------------------------------------------------------------ real tracker data (--real CSV)
+def tracker_rows(csv_path: Path) -> list:
+    """Run the tracker (.xlsx Master tab or CSV) through the app's own importer (into a throwaway DB) and return the rows."""
+    tmp = Path(tempfile.mkdtemp()) / "build.db"
+    os.environ["DB_PATH"] = str(tmp)   # config reads DB_PATH on import, so the real DBs are never touched
+    sys.path.insert(0, str(ROOT))
+    from app import db, importer
+    db.init()
+    if csv_path.suffix.lower() == ".xlsx":
+        result = importer.import_xlsx(csv_path.read_bytes())
+    else:
+        result = importer.import_csv(csv_path.read_text(encoding="utf-8-sig"))
+    with db.session() as conn:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM deployments ORDER BY id")]
+    for f in tmp.parent.iterdir():
+        f.unlink()
+    tmp.parent.rmdir()
+    print(f"tracker: {result['created']} rows imported, {result['skipped']} skipped (no ID)")
+    return rows
+
+
+def real_page(rows: list, source: str) -> str:
+    imported_at = rows[0]["created_at"] if rows else ""
+    data = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    # Key the saved browser copy to the data, so a rebuilt page loads the new tracker instead of an old copy.
+    version = hashlib.sha256(data.encode()).hexdigest()[:10]
+    rb = must_replace(backend, 'const KEY = "deploytrack-web-demo-v1";', f'const KEY = "deploytrack-web-real-{version}";')
+    rb = slice_replace(rb, "  /* ------------------------------------------------------------ demo data */",
+                       "  /* ------------------------------------------------------------ AI */", f"""  /* ------------------------------------------------------------ tracker data */
+  const TRACKER = {data};
+  function seed() {{
+    S = {{ deps: {{}}, activity: [], outbox: [], seq: {{ a: 0, m: 0 }}, seededAt: nowIso() }};
+    for (const r of TRACKER) {{ S.deps[r.id] = clone(r); log(r.id, "system", "Imported from the tracker", "system", {json.dumps(imported_at)}); }}
+    save();
+    return {{ deployments: TRACKER.length }};
+  }}
+
+""")
+    rb = must_replace(rb, " All people in this data are fictional demo records.", "")
+    rb = must_replace(rb, "demo_mode: true, demo_db: true,", "demo_mode: false, demo_db: false,")
+
+    rbody = must_replace(body, "Demo with fictional people · your changes stay in your browser · nothing is emailed",
+                         f"Real tracker data ({len(rows)} rows) · your changes stay in your browser · nothing is emailed")
+    rbody = must_replace(rbody, "<h3>About this demo</h3>", "<h3>About this page</h3>")
+    rbody = must_replace(rbody, "A working preview of DeployTrack, the deployment tracker for the 2026 UWF Computer Devices Refresh.",
+                         f"DeployTrack loaded with the {len(rows)} rows of the 2026 UWF Computer Devices Refresh tracker ({source}).")
+    rbody = must_replace(rbody, "<li>All 235 people are fictional. Emails go to the Outbox tab and are never sent.</li>",
+                         "<li>These are real staff records. Emails go to the Outbox tab and are never sent.</li>")
+    rbody = must_replace(rbody, "Reset any time from the header.", "Reset from the header to go back to the tracker as imported.")
+    rbody = must_replace(rbody, 'title="Wipe and regenerate the fake demo data">↺ Reset demo',
+                         'title="Discard your changes and reload the tracker as imported">↺ Reset to tracker')
+    rbody = must_replace(rbody, '<button id="playBtn" class="btn-glass">', '<button id="playBtn" class="btn-glass hidden">')
+
+    rjs = js_offline.replace("↺ Reset demo", "↺ Reset to tracker")
+    rjs = must_replace(rjs, "toast(`Fresh demo data: ${r.deployments} deployments.`);", "toast(`Reloaded the tracker: ${r.deployments} deployments.`);")
+    rjs = must_replace(rjs, '<span class="badge">Demo data</span>', '<span class="badge">Real tracker data</span>')
+    rjs = must_replace(rjs, 'if (h === "play") startPlay();\n      else if', "if")
+    rjs = must_replace(rjs, "\"Claude isn't available here, so answers come from built-in rules and the MDP FAQ.\"",
+                       "\"Answers come from built-in rules and the MDP FAQ, not AI: real staff records aren't sent to an AI service from this page.\"")
+    rjs = must_replace(rjs, "\"Claude isn't available in this view (or permission was declined), so AI features use built-in rules. The real app connects to Purple or Claude.\"",
+                       "\"AI is off on this page, so real staff records stay out of AI services. AI features use built-in rules.\"")
+    assert "window.claude" not in rjs and "example.edu" not in rb
+    return (page.replace(backend, rb, 1).replace(body, rbody, 1).replace(js, rjs, 1)
+            .replace("<title>DeployTrack</title>", "<title>DeployTrack · Phase 1 tracker</title>", 1))
+
+
+if "--real" in sys.argv:
+    csv_path = Path(sys.argv[sys.argv.index("--real") + 1]).expanduser().resolve()
+    real = real_page(tracker_rows(csv_path), csv_path.stem)
+    real_out = OUT.with_name("deploytrack-real.html")
+    real_out.write_text(real)
+    print(f"wrote {real_out} ({len(real) // 1024} KB): contains real staff data, keep it private")

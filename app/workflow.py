@@ -10,7 +10,7 @@ except Exception:  # pragma: no cover
 from . import config, db
 from .integrations import request_ticket, request_ticket_close, send_email
 
-PIPELINE = ["Verify", "Follow Up", "Replace", "Needs Scheduling", "Scheduled", "Deployed", "Complete"]
+PIPELINE = ["Verify", "Follow Up", "Replace", "Ticket Created", "Needs Scheduling", "Scheduled", "Deployed", "Complete"]
 NO_REPLACE = [
     "No Replace - Action Needed", "No Replace - Duplicate", "No Replace - Not UWF",
     "No Replace - Operational", "No Replace - Resigned", "No Replace - Retired",
@@ -284,7 +284,7 @@ def todo(conn):
                   " ORDER BY id"):
         items.append({"kind": "collect_device", "deployment_id": d["id"],
                       "title": f"Collect old device from {d['user_name'] or d['netid']}"})
-    for d in rows("SELECT * FROM deployments WHERE status IN ('Needs Scheduling','Replace')"
+    for d in rows("SELECT * FROM deployments WHERE status IN ('Needs Scheduling','Replace','Ticket Created')"
                   " AND user_email = '' ORDER BY id"):
         items.append({"kind": "missing_email", "deployment_id": d["id"],
                       "title": f"Add email for {d['user_name'] or d['id']}"})

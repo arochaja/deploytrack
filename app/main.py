@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, config, db, demo_data, importer, workflow
+from . import ai, config, db, demo_data, faq, importer, workflow
 from .integrations import send_email
 
 STATIC = Path(__file__).parent / "static"
@@ -210,7 +210,7 @@ def summary(phase: Optional[str] = None):
 
 LIFECYCLE = [
     ("verifying", "Verifying", ["Verify", "Follow Up"]),
-    ("ready", "Ready to send", ["Replace"]),
+    ("ready", "Ready to send", ["Replace", "Ticket Created"]),
     ("waiting", "Waiting on user", ["Needs Scheduling"]),
     ("scheduled", "Scheduled", ["Scheduled"]),
     ("deployed", "Deployed", ["Deployed"]),
@@ -405,11 +405,25 @@ def bookings_webhook(body: BookingEvent, x_webhook_secret: Optional[str] = Heade
     return {"matched": matched}
 
 
+@app.get("/api/faq", dependencies=[Depends(require_key)], tags=["info"])
+def faq_search(q: Optional[str] = None, limit: int = 3):
+    """The Managed Device Program FAQ. With q, the best-matching questions and answers."""
+    if not q:
+        return [{"section": e["section"], "question": e["question"], "answer": e["answer"]} for e in faq.entries()]
+    return [{"score": s, **e} for s, e in faq.search(q, limit)]
+
+
 @app.post("/api/import", dependencies=[Depends(require_key)], tags=["data"])
 async def import_tracker(file: UploadFile = File(...), overwrite: bool = False):
-    """Import the Excel tracker (saved as CSV). Existing IDs are skipped unless overwrite=true."""
-    text = (await file.read()).decode("utf-8-sig", errors="replace")
-    return importer.import_csv(text, overwrite=overwrite)
+    """Import the tracker: the Excel workbook (.xlsx, Master tab) or a CSV export.
+    Existing IDs are skipped unless overwrite=true."""
+    data = await file.read()
+    try:
+        if data[:2] == b"PK" or (file.filename or "").lower().endswith(".xlsx"):
+            return importer.import_xlsx(data, overwrite=overwrite)
+        return importer.import_csv(data.decode("utf-8-sig", errors="replace"), overwrite=overwrite)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get("/api/export.csv", dependencies=[Depends(require_key)], tags=["data"])

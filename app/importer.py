@@ -1,6 +1,7 @@
 """Import the existing Excel/CSV deployment tracker."""
 import csv
 import io
+import warnings
 
 from . import config, db
 
@@ -29,25 +30,81 @@ COLUMN_MAP = {
     "Department Contact Email": "dept_contact_email",
 }
 
+# openpyxl skips Excel extensions it can't read (the workbook's dropdowns); nothing we import.
+warnings.filterwarnings("ignore", message=".*extension is not supported", module="openpyxl")
+
 NO_EMAIL_NETIDS = {"", "N/A", "NA", "UWFTECH"}  # shared/team accounts
+
+
+XLSX_SHEET = "Master"   # the workbook tab that holds every phase, kept current
+# Master has Y/N columns instead of one Accessories column.
+ACCESSORY_COLUMNS = [("Docking Station (Y/N)", "Dock"), ("KeyboardMouse (Y/N)", "Keyboard/Mouse"),
+                     ("Video Cables (Y/N)", "Video Cables")]
 
 
 def import_csv(text: str, overwrite: bool = False) -> dict:
     reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
+    return _import_rows(({(k or "").strip(): (v or "").strip() for k, v in raw.items()} for raw in reader),
+                        overwrite, "tracker CSV")
+
+
+def import_xlsx(data: bytes, overwrite: bool = False) -> dict:
+    """Import the tracker workbook as-is, reading its Master tab."""
+    try:
+        import openpyxl
+    except ImportError as exc:
+        raise ValueError("Reading .xlsx needs openpyxl: run .venv/bin/pip install -r requirements.txt") from exc
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception as exc:
+        raise ValueError(f"Couldn't open the workbook: {exc}") from exc
+    ws = next((wb[n] for n in wb.sheetnames if n.strip().lower() == XLSX_SHEET.lower()), None)
+    if ws is None:
+        raise ValueError(f"The workbook has no '{XLSX_SHEET}' tab. Tabs found: {', '.join(wb.sheetnames[:20])}")
+    rows = ws.iter_rows(values_only=True)
+    headers = [str(h).strip() if h is not None else "" for h in next(rows, [])]
+
+    def cell(header, value):
+        if value is None:
+            return ""
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if value == 0 and header not in ("Phase",):
+            return ""   # empty lookup formulas show up as 0 (e.g. Device Location)
+        return str(value).strip()
+
+    def records():
+        for values in rows:
+            rec = {h: cell(h, v) for h, v in zip(headers, values) if h}
+            if not any(rec.values()):
+                continue
+            if "Accessories" not in rec:
+                rec["Accessories"] = ", ".join(name for col, name in ACCESSORY_COLUMNS
+                                               if rec.get(col, "").lower() in ("yes", "y"))
+            yield rec
+
+    try:
+        return _import_rows(records(), overwrite, f"tracker workbook ({ws.title} tab)")
+    finally:
+        wb.close()
+
+
+def _import_rows(records, overwrite: bool, source: str) -> dict:
     created = updated = skipped = 0
     with db.session() as conn:
-        for raw in reader:
+        for raw in records:
             row = {}
             for header, value in raw.items():
-                if header is None:
-                    continue
-                field = COLUMN_MAP.get(header.strip())
+                field = COLUMN_MAP.get(header)
                 if field:
-                    row[field] = (value or "").strip()
+                    row[field] = value
             if not row.get("id"):
                 skipped += 1
                 continue
             row["status"] = row.get("status") or "Verify"
+            # The sheet has no "Complete" status: deployed with the old device back is complete.
+            if row["status"] == "Deployed" and row.get("old_device_returned", "").lower() == "yes":
+                row["status"] = "Complete"
             row["netid"] = row.get("netid", "").lower() if row.get("netid", "").upper() \
                 not in NO_EMAIL_NETIDS else row.get("netid", "")
             if not row.get("user_email") and row["netid"].upper() not in NO_EMAIL_NETIDS:
@@ -61,14 +118,14 @@ def import_csv(text: str, overwrite: bool = False) -> dict:
             row["updated_at"] = db.now_iso()
             if existing:
                 db.update_fields(conn, row["id"], row)
-                db.log(conn, row["id"], "system", "Re-imported from tracker CSV")
+                db.log(conn, row["id"], "system", f"Re-imported from {source}")
                 updated += 1
             else:
                 row["created_at"] = row["updated_at"]
                 cols = ", ".join(row)
                 conn.execute(f"INSERT INTO deployments ({cols}) VALUES ({', '.join('?' * len(row))})",
                              tuple(row.values()))
-                db.log(conn, row["id"], "system", "Imported from tracker CSV")
+                db.log(conn, row["id"], "system", f"Imported from {source}")
                 created += 1
     return {"created": created, "updated": updated, "skipped": skipped}
 

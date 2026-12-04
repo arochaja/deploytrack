@@ -1,7 +1,7 @@
 """AI assistant features, backed by Purple (NebulaOne), Claude, or an offline rules engine.
 
 Three features:
-  ask(question)              plain-English questions about the deployments
+  ask(question)              plain-English questions about the deployments or the device program (FAQ)
   draft_followup(dep)        a personal nudge for someone ignoring reminders
   interpret_reply(dep, text) read a user's email reply and suggest what to do
 
@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from . import config, workflow
+from . import config, faq, workflow
 
 
 class AIError(RuntimeError):
@@ -143,10 +143,14 @@ def _parse_json(text: str) -> dict:
 SYSTEM = (
     "You are the DeployTrack assistant for the UW Facilities (UWF) tech team, which is running a "
     "computer refresh: replacing ~240 staff laptops/desktops in phases. Workflow statuses: Verify → "
-    "Follow Up → Replace → Needs Scheduling (user emailed a Bookings link, reminders sent) → "
+    "Follow Up → Replace → Ticket Created (REQ# exists, user not emailed yet) → Needs Scheduling (user emailed a Bookings link, reminders sent) → "
     "Scheduled → Deployed (old device still to collect) → Complete. 'No Replace - …' means no new "
     "device. Answer only from the data provided. Be concise and practical. Always mention deployment "
-    "IDs (like D123) next to people's names so the team can click through. Today is {today}."
+    "IDs (like D123) next to people's names so the team can click through. Today is {today}.\n\n"
+    "You also answer questions about the Managed Device Program itself (policies, hardware, docks, software, "
+    "deployment steps, returns, new hires, exceptions, support) from the MDP FAQ you are given. For those, answer "
+    "from the FAQ only and name the FAQ question you used. If neither the data nor the FAQ covers a question, "
+    "say so and point to the " + faq.CONTACT + "."
 )
 
 
@@ -181,8 +185,8 @@ def _context(rows, summary):
 def ask(question: str, rows, summary, history=None) -> dict:
     if config.AI_PROVIDER == "offline":
         return {"answer": _offline_ask(question, rows), "provider": "offline"}
-    msgs = [{"role": "user", "content": _context(rows, summary)},
-            {"role": "assistant", "content": "Got it — I have the current deployment data."}]
+    msgs = [{"role": "user", "content": f"MDP FAQ:\n{faq.as_text()}\n\n{_context(rows, summary)}"},
+            {"role": "assistant", "content": "Got it — I have the MDP FAQ and the current deployment data."}]
     for h in (history or [])[-6:]:
         if h.get("role") in ("user", "assistant") and h.get("content"):
             msgs.append({"role": h["role"], "content": str(h["content"])[:2000]})
@@ -265,7 +269,40 @@ def _people(rows, limit=12):
     return ", ".join(parts) + more
 
 
+# Words that mark a question about the tracker data rather than the program in general.
+DATA_WORDS = re.compile(r"\b(who|which|how many|list|show|phase\s*\d|d\d{3}|today|tomorrow|this week|upcoming|"
+                        r"progress|going|count|anyone|everyone|reminder|escalat|outstanding|booked|hasn'?t|haven'?t)\b")
+
+
+def _name_match(ql, rows):
+    """The record whose person's surname is in the question. Words the FAQ also uses ('Training Laptop',
+    a shared device) don't count, so 'Will my laptop work?' isn't read as a question about a person."""
+    common = faq.vocabulary()
+    for r in rows:
+        for p in (r["user_name"] or "").split()[1:]:
+            pl = p.lower()
+            if len(pl) > 2 and pl not in common and re.search(rf"\b{re.escape(pl)}\b", ql):
+                return r
+    return None
+
+
+def _is_data_question(q, rows):
+    ql = q.lower()
+    if DATA_WORDS.search(ql) or any(st.lower() in ql for st in workflow.STATUSES):
+        return True
+    return _name_match(ql, rows) is not None
+
+
 def _offline_ask(q, rows):
+    """FAQ answer for program questions, tracker rules for data questions."""
+    hits = faq.search(q, 1)
+    good_faq = bool(hits) and hits[0][0] >= faq.MIN_SCORE
+    if good_faq and not _is_data_question(q, rows):
+        return faq.answer(q)
+    return _offline_data(q, rows, faq_fallback=good_faq)
+
+
+def _offline_data(q, rows, faq_fallback=False):
     ql = q.lower()
     m = re.search(r"phase\s*(\d)", ql)
     if m:
@@ -280,7 +317,7 @@ def _offline_ask(q, rows):
     def when(r):
         return workflow.parse_dt(r["scheduled_start"])
 
-    if any(k in ql for k in ("escalat", "not respond", "ignor", "ghost", "unresponsive")):
+    if re.search(r"escalat|(not|n'?t) respond|ignor|ghost|unresponsive", ql):
         sel = [r for r in rows if r["status"] == "Needs Scheduling" and r["escalated_at"]]
         return f"{len(sel)} people ({scope}) haven't responded after all reminders: {_people(sel) or 'none'}."
     if any(k in ql for k in ("today", "tomorrow", "this week", "upcoming", "coming up")):
@@ -306,12 +343,13 @@ def _offline_ask(q, rows):
         if st.lower() in ql:
             sel = [r for r in rows if r["status"] == st]
             return f"{len(sel)} deployments ({scope}) are '{st}': {_people(sel) or 'none'}."
-    for r in rows:
-        if r["user_name"] and any(len(p) > 2 and re.search(rf"\b{re.escape(p.lower())}\b", ql)
-                                  for p in r["user_name"].split()[1:]):
-            extra = f", scheduled {workflow.fmt_dt(r['scheduled_start'])}" if r["scheduled_start"] else ""
-            return (f"{r['user_name']} ({r['id']}) — {r['status']}{extra}. Tech: {r['tech'] or 'unassigned'}. "
-                    f"Ticket: {r['req_number'] or 'none yet'}. Notes: {r['notes'] or 'none'}.")
+    r = _name_match(ql, rows)
+    if r:
+        extra = f", scheduled {workflow.fmt_dt(r['scheduled_start'])}" if r["scheduled_start"] else ""
+        return (f"{r['user_name']} ({r['id']}) — {r['status']}{extra}. Tech: {r['tech'] or 'unassigned'}. "
+                f"Ticket: {r['req_number'] or 'none yet'}. Notes: {r['notes'] or 'none'}.")
+    if faq_fallback:   # no data rule fits, but the FAQ does
+        return faq.answer(q)
     active = [r for r in rows if not r["status"].startswith("No Replace")]
     done = [r for r in active if r["status"] in ("Deployed", "Complete")]
     counts = {}

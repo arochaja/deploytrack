@@ -4,7 +4,7 @@
    viewer allows it, otherwise the same offline rules as the server. */
 const Backend = (() => {
   const CFG = { team: "UWF Tech Team", bookings: "https://outlook.office.com/bookwithme/uwf-tech-team", interval: 3, maxRem: 2 };
-  const PIPELINE = ["Verify", "Follow Up", "Replace", "Needs Scheduling", "Scheduled", "Deployed", "Complete"];
+  const PIPELINE = ["Verify", "Follow Up", "Replace", "Ticket Created", "Needs Scheduling", "Scheduled", "Deployed", "Complete"];
   const NO_REPLACE = ["No Replace - Action Needed", "No Replace - Duplicate", "No Replace - Not UWF", "No Replace - Operational", "No Replace - Resigned", "No Replace - Retired", "No Replace - Surplus"];
   const STATUSES = PIPELINE.concat(NO_REPLACE);
   const EDITABLE = ["phase", "req_number", "tech", "shared_device", "deployment_type", "new_device_sn", "dubsupport_tag", "accessories", "location", "user_name", "netid", "user_email", "dept_contact", "dept_contact_email", "department", "old_device_sn", "last_login", "old_device_returned", "notes", "scheduled_start", "scheduled_end"];
@@ -163,7 +163,7 @@ const Backend = (() => {
     rows.filter((d) => d.close_ticket_pending).forEach((d) => items.push({ kind: "close_ticket", deployment_id: d.id, title: `Close ${d.req_number} (${d.user_name})` }));
     rows.filter((d) => d.status === "Needs Scheduling" && d.escalated_at).forEach((d) => items.push({ kind: "unresponsive", deployment_id: d.id, title: `${d.user_name || d.netid} hasn't booked after reminders` }));
     rows.filter((d) => d.status === "Deployed" && !["yes", "n/a"].includes((d.old_device_returned || "").toLowerCase())).forEach((d) => items.push({ kind: "collect_device", deployment_id: d.id, title: `Collect old device from ${d.user_name || d.netid}` }));
-    rows.filter((d) => ["Needs Scheduling", "Replace"].includes(d.status) && !d.user_email).forEach((d) => items.push({ kind: "missing_email", deployment_id: d.id, title: `Add email for ${d.user_name || d.id}` }));
+    rows.filter((d) => ["Needs Scheduling", "Replace", "Ticket Created"].includes(d.status) && !d.user_email).forEach((d) => items.push({ kind: "missing_email", deployment_id: d.id, title: `Add email for ${d.user_name || d.id}` }));
     const end = new Date(); end.setDate(end.getDate() + 1); end.setHours(23, 59, 59);
     rows.filter((d) => d.status === "Scheduled" && pd(d.scheduled_start) && pd(d.scheduled_start) <= end).forEach((d) => items.push({ kind: "upcoming", deployment_id: d.id, title: `Deployment ${fmtDt(d.scheduled_start)}: ${d.user_name} (${d.tech || "no tech assigned"})` }));
     return items;
@@ -181,7 +181,7 @@ const Backend = (() => {
     };
   }
 
-  const LIFECYCLE = [["verifying", "Verifying", ["Verify", "Follow Up"]], ["ready", "Ready to send", ["Replace"]], ["waiting", "Waiting on user", ["Needs Scheduling"]], ["scheduled", "Scheduled", ["Scheduled"]], ["deployed", "Deployed", ["Deployed"]], ["complete", "Complete", ["Complete"]]];
+  const LIFECYCLE = [["verifying", "Verifying", ["Verify", "Follow Up"]], ["ready", "Ready to send", ["Replace", "Ticket Created"]], ["waiting", "Waiting on user", ["Needs Scheduling"]], ["scheduled", "Scheduled", ["Scheduled"]], ["deployed", "Deployed", ["Deployed"]], ["complete", "Complete", ["Complete"]]];
   function insights(phase) {
     let rows = Object.values(S.deps);
     if (phase) rows = rows.filter((r) => r.phase === phase);
@@ -330,7 +330,7 @@ const Backend = (() => {
   /* ------------------------------------------------------------ AI */
   const aiLive = () => !!sampleFn && !aiDeclined;
   const todayStr = () => new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-  const RULES = () => `You are the DeployTrack assistant for the UW Facilities (UWF) tech team, which is replacing ~240 staff laptops and desktops in phases. Workflow statuses: Verify → Follow Up → Replace → Needs Scheduling (user emailed a Bookings link, reminders sent automatically) → Scheduled → Deployed (old device still to collect) → Complete. "No Replace - …" means no new device. Answer only from the data provided, concisely and practically, in plain text without Markdown tables or headings. Always put deployment IDs (like D123) next to people's names. Today is ${todayStr()}. All people in this data are fictional demo records.`;
+  const RULES = () => `You are the DeployTrack assistant for the UW Facilities (UWF) tech team, which is replacing ~240 staff laptops and desktops in phases. Workflow statuses: Verify → Follow Up → Replace → Ticket Created (REQ# exists, user not emailed yet) → Needs Scheduling (user emailed a Bookings link, reminders sent automatically) → Scheduled → Deployed (old device still to collect) → Complete. "No Replace - …" means no new device. Answer only from the data provided, concisely and practically, in plain text without Markdown tables or headings. Always put deployment IDs (like D123) next to people's names. Today is ${todayStr()}. All people in this data are fictional demo records.`;
   function rowLine(r) {
     return [r.id, r.user_name || "(shared)", r.department, "P" + r.phase, r.status, r.tech || "-", r.scheduled_start ? fmtDt(r.scheduled_start) : "-", r.req_number || "no ticket",
       `reminders=${r.reminder_count}${r.escalated_at ? " escalated" : ""}`, r.scheduling_requested_at ? "asked=" + r.scheduling_requested_at.slice(0, 10) : "",
@@ -347,7 +347,7 @@ const Backend = (() => {
 
   async function ask(question, history, onText) {
     if (aiLive()) {
-      const turns = [{ role: "user", content: RULES() + "\n\n" + context() }];
+      const turns = [{ role: "user", content: RULES() + `\n\nYou also answer questions about the Managed Device Program itself (policies, hardware, docks, software, deployment steps, returns, new hires, exceptions, support) from the MDP FAQ below. For those, answer from the FAQ only and name the FAQ question you used. If neither the data nor the FAQ covers it, say so and point to the ${FAQ.contact}.\n\nMDP FAQ:\n${faqText()}\n\n` + context() }];
       (history || []).slice(-6).forEach((h) => turns.push({ role: h.role, content: String(h.content).slice(0, 2000) }));
       turns.push({ role: "user", content: question });
       try {
@@ -392,13 +392,55 @@ const Backend = (() => {
 
   /* offline rules: the same logic as the server's fallback */
   const people = (rows, lim = 12) => rows.slice(0, lim).map((r) => `${r.user_name || "(shared)"} (${r.id})`).join(", ") + (rows.length > lim ? `, and ${rows.length - lim} more` : "");
+  /* ------------------------------------------------------------ MDP FAQ (mirrors app/faq.py; data filled in by web/build.py) */
+  const FAQ = { entries: [], stop: [], synonyms: {}, contact: "", minScore: 0.8 };
+  const FAQ_STOP = new Set(FAQ.stop);
+  const stem = (w) => { for (const suf of ["ing", "ed", "es", "s"]) if (w.endsWith(suf) && w.length - suf.length >= 4) return w.slice(0, -suf.length); return w; };
+  const faqTokens = (text) => (text.toLowerCase().replace(/’/g, "'").match(/[a-z0-9]+/g) || [])
+    .filter((w) => !FAQ_STOP.has(w) && w.length >= 2).map((w) => { const st = stem(w); return stem(FAQ.synonyms[w] || FAQ.synonyms[st] || st); });
+  let faqIdx = null;
+  function faqIndex() {
+    if (faqIdx) return faqIdx;
+    const docs = FAQ.entries.map((e) => { const tf = {}; faqTokens(e.question + " " + e.answer).forEach((t) => (tf[t] = (tf[t] || 0) + 1)); return [new Set(faqTokens(e.question)), tf]; });
+    const df = {}; docs.forEach(([, tf]) => Object.keys(tf).forEach((t) => (df[t] = (df[t] || 0) + 1)));
+    const n = docs.length || 1, idf = {}; Object.entries(df).forEach(([t, c]) => (idf[t] = Math.log(1 + n / c)));
+    const vocab = new Set((FAQ.entries.map((e) => e.question + " " + e.answer).join(" ").toLowerCase().match(/[a-z]+/g)) || []);
+    return (faqIdx = { docs, idf, maxIdf: Math.log(1 + n), vocab });
+  }
+  function faqSearch(q, k = 3) {
+    const qt = [...new Set(faqTokens(q))]; if (!qt.length) return [];
+    const { docs, idf, maxIdf } = faqIndex(), total = qt.reduce((a, t) => a + (idf[t] ?? maxIdf), 0);
+    return FAQ.entries.map((e, i) => { const [title, tf] = docs[i];
+      const s = qt.filter((t) => tf[t]).reduce((a, t) => a + idf[t] * (title.has(t) ? 2 : 1) * (1 + 0.25 * Math.min(tf[t] - 1, 2)), 0);
+      return [Math.round((1000 * s) / total) / 1000, e]; }).filter(([s]) => s > 0).sort((a, b) => b[0] - a[0]).slice(0, k);
+  }
+  function faqAnswer(q) {
+    const hits = faqSearch(q, 3); if (!hits.length || hits[0][0] < FAQ.minScore) return null;
+    const best = hits[0][1], related = hits.slice(1).filter(([s]) => s >= FAQ.minScore * 0.8).map(([, e]) => e.question);
+    return `From the MDP FAQ, "${best.question}"\n\n${best.answer}` + (related.length ? "\n\nRelated FAQ questions: " + related.join(" · ") : "");
+  }
+  const faqText = () => FAQ.entries.map((e) => `[${e.section}] Q: ${e.question}\nA: ${e.answer}`).join("\n\n");
+  const DATA_WORDS = /\b(who|which|how many|list|show|phase\s*\d|d\d{3}|today|tomorrow|this week|upcoming|progress|going|count|anyone|everyone|reminder|escalat|outstanding|booked|hasn'?t|haven'?t)\b/;
+  // surname in the question; words the FAQ also uses ("Training Laptop", a shared device) don't count
+  function nameMatch(ql, rows) {
+    const { vocab } = faqIndex();
+    return rows.find((r) => (r.user_name || "").split(" ").slice(1).some((p) => { const pl = p.toLowerCase(); return pl.length > 2 && !vocab.has(pl) && new RegExp("\\b" + pl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(ql); })) || null;
+  }
+  const isDataQuestion = (q, rows) => { const ql = q.toLowerCase(); return DATA_WORDS.test(ql) || STATUSES.some((st) => ql.includes(st.toLowerCase())) || !!nameMatch(ql, rows); };
+
   function offlineAsk(q) {
+    const rows = Object.values(S.deps), hits = faqSearch(q, 1), goodFaq = hits.length > 0 && hits[0][0] >= FAQ.minScore;
+    if (goodFaq && !isDataQuestion(q, rows)) return faqAnswer(q);
+    return offlineData(q, goodFaq);
+  }
+
+  function offlineData(q, faqFallback) {
     const ql = q.toLowerCase(); let rows = Object.values(S.deps).sort(byIdAsc);
     const m = ql.match(/phase\s*(\d)/); if (m) rows = rows.filter((r) => r.phase === m[1]);
     const techs = [...new Set(rows.map((r) => (r.tech || "").toLowerCase()).filter(Boolean))];
     const tech = techs.find((t) => new RegExp("\\b" + t + "\\b").test(ql)); if (tech) rows = rows.filter((r) => (r.tech || "").toLowerCase() === tech);
     const scope = (m ? "Phase " + m[1] : "all phases") + (tech ? ", " + tech[0].toUpperCase() + tech.slice(1) : "");
-    if (/(escalat|not respond|ignor|ghost|unresponsive)/.test(ql)) { const s = rows.filter((r) => r.status === "Needs Scheduling" && r.escalated_at); return `${s.length} people (${scope}) haven't responded after all reminders: ${people(s) || "none"}.`; }
+    if (/escalat|(not|n'?t) respond|ignor|ghost|unresponsive/.test(ql)) { const s = rows.filter((r) => r.status === "Needs Scheduling" && r.escalated_at); return `${s.length} people (${scope}) haven't responded after all reminders: ${people(s) || "none"}.`; }
     if (/(today|tomorrow|this week|upcoming|coming up|schedule)/.test(ql) && !/(hasn|haven|not|need)/.test(ql)) {
       const days = ql.includes("today") && !ql.includes("tomorrow") ? 0 : ql.includes("tomorrow") ? 1 : 7;
       const end = new Date(); end.setDate(end.getDate() + days); end.setHours(23, 59, 59);
@@ -409,8 +451,9 @@ const Backend = (() => {
     if (ql.includes("ticket")) { const s = rows.filter((r) => r.ticket_pending); return `${s.length} deployments still need a Service Dashboard ticket: ${people(s) || "none"}.`; }
     if (/(schedul|book)/.test(ql)) { const s = rows.filter((r) => r.status === "Needs Scheduling").sort((a, b) => a.scheduling_requested_at.localeCompare(b.scheduling_requested_at)); return `${s.length} people (${scope}) have been sent the Bookings link but haven't booked yet. Waiting longest: ${people(s) || "none"}.`; }
     for (const st of STATUSES) if (ql.includes(st.toLowerCase())) { const s = rows.filter((r) => r.status === st); return `${s.length} deployments (${scope}) are '${st}': ${people(s) || "none"}.`; }
-    for (const r of rows) if (r.user_name && r.user_name.split(" ").slice(1).some((p) => p.length > 2 && new RegExp("\\b" + p.toLowerCase() + "\\b").test(ql)))
-      return `${r.user_name} (${r.id}) — ${r.status}${r.scheduled_start ? ", scheduled " + fmtDt(r.scheduled_start) : ""}. Tech: ${r.tech || "unassigned"}. Ticket: ${r.req_number || "none yet"}. Notes: ${r.notes || "none"}.`;
+    const r = nameMatch(ql, rows);
+    if (r) return `${r.user_name} (${r.id}) — ${r.status}${r.scheduled_start ? ", scheduled " + fmtDt(r.scheduled_start) : ""}. Tech: ${r.tech || "unassigned"}. Ticket: ${r.req_number || "none yet"}. Notes: ${r.notes || "none"}.`;
+    if (faqFallback) return faqAnswer(q);   // no data rule fits, but the FAQ does
     const active = rows.filter((r) => !r.status.startsWith("No Replace")), done = active.filter((r) => ["Deployed", "Complete"].includes(r.status));
     const c = {}; active.forEach((r) => (c[r.status] = (c[r.status] || 0) + 1));
     return `Progress (${scope}): ${done.length} of ${active.length} devices deployed (${active.length ? Math.round((100 * done.length) / active.length) : 0}%). ` + Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(", ") + ".";

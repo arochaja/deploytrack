@@ -36,6 +36,17 @@ def test_demo_and_offline_ai():
         a = c.post("/api/ai/ask", json={"question": "Who in phase 2 hasn't booked yet?"}).json()
         assert a["provider"] == "offline" and "haven't booked" in a["answer"]
 
+        # program questions are answered from the MDP FAQ; tracker questions still use the data
+        a = c.post("/api/ai/ask", json={"question": "Will my Surface dock work with the new laptop?"}).json()
+        assert a["answer"].startswith("From the MDP FAQ") and "Surface" in a["answer"]
+        a = c.post("/api/ai/ask", json={"question": "What are the office hours?"}).json()
+        assert "7:00 a.m." in a["answer"]
+        a = c.post("/api/ai/ask", json={"question": "Who isn't responding to reminders?"}).json()
+        assert "haven't responded" in a["answer"]
+        hits = c.get("/api/faq", params={"q": "can I keep my old computer as a backup"}).json()
+        assert hits[0]["question"].startswith("Can I keep my old computer")
+        assert len(c.get("/api/faq").json()) > 40
+
         f = c.post(f"/api/ai/followup/{star}").json()
         assert f["subject"] and "Tuesdays and Thursdays" in f["body"]
         assert c.post(f"/api/deployments/{star}/email", json=f).status_code == 200

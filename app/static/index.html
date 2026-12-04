@@ -141,9 +141,9 @@
     <div class="cards">
       <div class="card">
         <h3>Import tracker</h3>
-        <p class="muted">In Excel, use File → Save As → CSV, then upload it here. IDs already in DeployTrack are skipped unless you tick overwrite.</p>
+        <p class="muted">Upload the tracker workbook (.xlsx). DeployTrack reads its Master tab. A CSV export works too. IDs already in DeployTrack are skipped unless you tick overwrite.</p>
         <form id="importForm">
-          <input type="file" id="importFile" accept=".csv" required>
+          <input type="file" id="importFile" accept=".xlsx,.csv" required>
           <label class="check"><input type="checkbox" id="importOverwrite"> Overwrite existing records</label>
           <button class="primary">Import</button>
         </form>
@@ -264,7 +264,7 @@
     <div class="chips" id="askChips"></div>
   </div>
   <form id="askForm" class="ask-form">
-    <input id="askInput" placeholder="Ask about any deployment…" autocomplete="off">
+    <input id="askInput" placeholder="Ask about a deployment or the device program…" autocomplete="off">
     <button class="primary">Ask</button>
   </form>
 </aside>

@@ -226,7 +226,7 @@ main { padding: 22px 24px 60px; max-width: 1400px; margin: 0 auto; }
 @keyframes flash { 0% { background: var(--accent-soft); } 100% { background: transparent; } }
 
 /* ================= board ================= */
-.board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; }
+.board { display: grid; grid-template-columns: repeat(6, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; }
 .col { background: var(--surface-2); border-radius: var(--radius); padding: 10px; min-width: 220px; display: flex; flex-direction: column; max-height: calc(100vh - 230px); }
 .col-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 10px; }
 .col-head h3 { font-size: 13px; display: flex; gap: 6px; align-items: center; }
