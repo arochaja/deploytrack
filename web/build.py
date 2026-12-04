@@ -71,7 +71,7 @@ settings = '''<section id="tab-data" class="tab">
         <h3>About this demo</h3>
         <p class="muted">A working preview of DeployTrack, the deployment tracker for the 2026 UWF Computer Devices Refresh.</p>
         <ul class="muted small">
-          <li>All 235 people are fictional. Emails go to the Outbox tab and are never sent.</li>
+          <li>All 237 people are fictional. Emails go to the Outbox tab and are never sent.</li>
           <li>Everything you change stays in your own browser. Reset any time from the header.</li>
           <li>The real app also imports the Excel tracker, sends email and runs reminders on its own.</li>
         </ul>
@@ -238,7 +238,7 @@ def real_page(rows: list, source: str) -> str:
     rbody = must_replace(rbody, "<h3>About this demo</h3>", "<h3>About this page</h3>")
     rbody = must_replace(rbody, "A working preview of DeployTrack, the deployment tracker for the 2026 UWF Computer Devices Refresh.",
                          f"DeployTrack loaded with the {len(rows)} rows of the 2026 UWF Computer Devices Refresh tracker ({source}).")
-    rbody = must_replace(rbody, "<li>All 235 people are fictional. Emails go to the Outbox tab and are never sent.</li>",
+    rbody = must_replace(rbody, "<li>All 237 people are fictional. Emails go to the Outbox tab and are never sent.</li>",
                          "<li>These are real staff records. Emails go to the Outbox tab and are never sent.</li>")
     rbody = must_replace(rbody, "Reset any time from the header.", "Reset from the header to go back to the tracker as imported.")
     rbody = must_replace(rbody, 'title="Wipe and regenerate the fake demo data">↺ Reset demo',

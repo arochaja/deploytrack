@@ -247,7 +247,12 @@ const Backend = (() => {
   const DEPTS = [["Project Delivery Group", "Dana Whitfield"], ["Architecture", "Jordan Ellis"], ["Building Environmental Controls", "Casey Morgan"], ["Finance and Administration", "Riley Chen"], ["Business Intelligence", "Alex Romero"], ["Facilities Maintenance", "Sam Patel"], ["Grounds & Landscaping", "Taylor Brooks"], ["Custodial Services", "Morgan Lee"], ["Capital Projects", "Jamie Ortiz"], ["Transportation Services", "Avery Kim"]];
   const TECHS = ["Alex", "Bea", "Chris", "Dev", "Jo", "Kai"];
   const NOTES = ["Prefers mornings", "Hybrid — on site Tue/Thu", "Needs a 2nd monitor cable", "Wants to keep current dock", "Uses CAD software — confirm license transfer", "Shares office with two others", "Remote most days, can come to T13", ""];
-  const PLAN = [["0", "No Replace - Duplicate", 12], ["0", "No Replace - Surplus", 9], ["0", "No Replace - Retired", 6], ["0", "No Replace - Operational", 6], ["0", "Complete", 7], ["1", "Complete", 38], ["1", "Deployed", 14], ["1", "No Replace - Resigned", 2], ["1", "Follow Up", 1], ["2", "Verify", 38], ["2", "Follow Up", 7], ["2", "Replace", 14], ["2", "Needs Scheduling", 26], ["2", "Scheduled", 13], ["2", "Deployed", 9], ["2", "Complete", 9], ["2", "No Replace - Action Needed", 2], ["3", "Verify", 22]];
+  // Mirrors the real tracker's shape (Master tab, Dec 2026: 237 rows); a few Needs Scheduling / Scheduled kept for the demo.
+  const PLAN = [["0", "Complete", 8], ["0", "Deployed", 3], ["0", "No Replace - Action Needed", 1], ["0", "No Replace - Duplicate", 13], ["0", "No Replace - Not UWF", 1], ["0", "No Replace - Resigned", 1], ["0", "No Replace - Retired", 5], ["0", "No Replace - Surplus", 9],
+    ["1", "Verify", 4], ["1", "Follow Up", 2], ["1", "Replace", 2], ["1", "Deployed", 17], ["1", "Complete", 30], ["1", "No Replace - Resigned", 1],
+    ["2", "Verify", 17], ["2", "Follow Up", 7], ["2", "Replace", 2], ["2", "Ticket Created", 4], ["2", "Needs Scheduling", 5], ["2", "Scheduled", 3], ["2", "Deployed", 48], ["2", "Complete", 13],
+    ["2", "No Replace - Duplicate", 7], ["2", "No Replace - Not UWF", 1], ["2", "No Replace - Operational", 1], ["2", "No Replace - Resigned", 2], ["2", "No Replace - Retired", 2], ["2", "No Replace - Surplus", 6],
+    ["3", "Follow Up", 1], ["3", "Replace", 9], ["3", "Deployed", 6], ["3", "No Replace - Action Needed", 1], ["3", "No Replace - Retired", 1], ["3", "No Replace - Surplus", 4]];
 
   function seed() {
     const R = rng(7), pick = (a) => a[Math.floor(R() * a.length)], ri = (a, b) => a + Math.floor(R() * (b - a + 1));
@@ -257,7 +262,7 @@ const Backend = (() => {
     const past = (t) => (t > now ? now - ri(20, 300) * 6e4 : t);
     const add = (d, kind, msg, t, actor = "system") => log(d.id, kind, msg, actor, iso(past(t)));
     const mail = (d, to, [s, b], t, cc = "") => sendEmail(d.id, to, s, b, cc, "system", iso(past(t)));
-    const used = new Set(); let n = 100, req = 9100000, schedI = 0;
+    const used = new Set(); let n = 100, req = 9100000, schedI = 0, nsI = 0;
     const sn = (k) => Array.from({ length: k }, () => pick("0123456789ABCDEFGHJKLMNPQRSTUVWXYZ".split(""))).join("");
     const rows = [];
     for (const [phase, status, count] of PLAN) for (let c = 0; c < count; c++) {
@@ -283,8 +288,9 @@ const Backend = (() => {
     for (const d of rows) {
       const st = d.status;
       add(d, "system", "Imported from tracker CSV", now - ri(40, 70) * DAY);
+      if (st === "Ticket Created") { req += ri(3, 400); d.req_number = "REQ0" + req; add(d, "status", "Replace → Ticket Created", now - ri(1, 4) * DAY, d.tech); }
       if (!["Needs Scheduling", "Scheduled", "Deployed", "Complete"].includes(st)) continue;
-      const asked = now - (st === "Needs Scheduling" ? ri(1, 15) : st === "Scheduled" ? ri(9, 16) : ri(8, 56)) * DAY;
+      const asked = now - (st === "Needs Scheduling" ? [1, 4, 7, 12, 14][nsI++ % 5] : st === "Scheduled" ? ri(9, 16) : ri(8, 56)) * DAY;
       d.scheduling_requested_at = d.last_contacted_at = iso(asked);
       const hasTicket = !(st === "Needs Scheduling" && R() < 0.3);
       if (hasTicket) { req += ri(3, 400); d.req_number = "REQ0" + req; }

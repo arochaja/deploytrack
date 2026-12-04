@@ -16,6 +16,7 @@ Verify → Follow Up → Replace → Needs Scheduling → Scheduled → Deployed
 
 ```sh
 ./run.sh            # http://127.0.0.1:8000  (API docs at /docs)
+./run-demo.sh       # presentation demo: fresh fictional data every start, real tracker untouched
 ```
 
 Tabs: **Overview** (the lifecycle at a glance, KPIs, charts), **Board** (every deployment by
@@ -23,7 +24,7 @@ stage), **All deployments** (table), **To-Do**, **Outbox**, **Activity** and **S
 **▶ Play lifecycle** walks one fake record from request to complete in about 35 seconds,
 for presentations. Deep links: `/#tab=board`, `/#d=D257`, `/#play`.
 
-By default it runs in **demo mode** on fake data (`data/demo.db`): 235 made-up staff with
+By default it runs in **demo mode** on fake data (`data/demo.db`): 237 made-up staff with
 `@example.edu` emails, dates relative to today, and a **↺ Reset demo** button. To use your real
 tracker, set `DEMO_MODE=false` in `.env` (data in `data/deploytrack.db`, never reset).
 
@@ -120,6 +121,21 @@ Program questions are answered from the **MDP FAQ** in `app/faq.md`, converted f
 FAQ goes with each question. Offline, Ask picks the best-matching FAQ answer by keyword, and
 questions about people, phases or statuses still go to the tracker data. `GET /api/faq?q=...` returns
 the closest FAQ entries, for Purple or other tools.
+
+### Local AI with Ollama (nothing leaves the machine)
+
+Any OpenAI-style server works through `AI_PROVIDER=openai`. On a Mac with 16 GB+ of memory:
+
+```sh
+brew install ollama && brew services start ollama
+ollama pull qwen2.5:14b
+printf 'FROM qwen2.5:14b\nPARAMETER num_ctx 32768\nPARAMETER temperature 0.2\n' > Modelfile
+ollama create deploytrack-qwen -f Modelfile   # same weights, room for the FAQ + data (~19k tokens)
+```
+
+Then set the Ollama lines shown in `.env.example` and restart. The 32k context matters: Ollama's
+default window is smaller and silently drops what doesn't fit. A 14B model answers FAQ questions
+well but can miss rows when counting or listing people, so check those on the Board.
 
 ### Using Claude instead (works today)
 

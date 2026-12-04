@@ -14,6 +14,7 @@ os.environ["DB_PATH"] = str(Path(tempfile.mkdtemp()) / "demo.db")
 os.environ["DEMO_MODE"] = "true"
 os.environ["EMAIL_MODE"] = "outbox"
 os.environ["API_KEY"] = ""
+os.environ["AI_PROVIDER"] = "offline"   # whatever .env says; the live path is tested against a fake server below
 
 from fastapi.testclient import TestClient  # noqa: E402
 

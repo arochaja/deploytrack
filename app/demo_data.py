@@ -25,6 +25,7 @@ NOTES = ["Prefers mornings", "Hybrid — on site Tue/Thu", "Needs a 2nd monitor 
          "Wants to keep current dock", "Uses specialized CAD software — confirm license transfer",
          "Shares office with two others", "Remote most days, can come to T13", ""]
 DOMAIN = "example.edu"
+NS_AGES = [1, 4, 7, 12, 14]   # days since the scheduling email, for the Needs Scheduling records
 
 
 def _iso(dt):
@@ -40,14 +41,23 @@ def _business_slot(day: datetime, rng) -> datetime:
 
 
 def _plan():
-    """(phase, status, count) — mirrors the real tracker's shape."""
+    """(phase, status, count) — mirrors the real tracker's shape (Master tab, Dec 2026: 237 rows).
+
+    The real tracker had no one in Needs Scheduling and 2 Scheduled. A few of each are kept here,
+    taken from Phase 2's Deployed, so reminders, escalations and the AI follow-up still have records.
+    """
     return [
-        ("0", "No Replace - Duplicate", 12), ("0", "No Replace - Surplus", 9), ("0", "No Replace - Retired", 6),
-        ("0", "No Replace - Operational", 6), ("0", "Complete", 7),
-        ("1", "Complete", 38), ("1", "Deployed", 14), ("1", "No Replace - Resigned", 2), ("1", "Follow Up", 1),
-        ("2", "Verify", 38), ("2", "Follow Up", 7), ("2", "Replace", 14), ("2", "Needs Scheduling", 26),
-        ("2", "Scheduled", 13), ("2", "Deployed", 9), ("2", "Complete", 9), ("2", "No Replace - Action Needed", 2),
-        ("3", "Verify", 22),
+        ("0", "Complete", 8), ("0", "Deployed", 3), ("0", "No Replace - Action Needed", 1),
+        ("0", "No Replace - Duplicate", 13), ("0", "No Replace - Not UWF", 1), ("0", "No Replace - Resigned", 1),
+        ("0", "No Replace - Retired", 5), ("0", "No Replace - Surplus", 9),
+        ("1", "Verify", 4), ("1", "Follow Up", 2), ("1", "Replace", 2), ("1", "Deployed", 17),
+        ("1", "Complete", 30), ("1", "No Replace - Resigned", 1),
+        ("2", "Verify", 17), ("2", "Follow Up", 7), ("2", "Replace", 2), ("2", "Ticket Created", 4),
+        ("2", "Needs Scheduling", 5), ("2", "Scheduled", 3), ("2", "Deployed", 48), ("2", "Complete", 13),
+        ("2", "No Replace - Duplicate", 7), ("2", "No Replace - Not UWF", 1), ("2", "No Replace - Operational", 1),
+        ("2", "No Replace - Resigned", 2), ("2", "No Replace - Retired", 2), ("2", "No Replace - Surplus", 6),
+        ("3", "Follow Up", 1), ("3", "Replace", 9), ("3", "Deployed", 6),
+        ("3", "No Replace - Action Needed", 1), ("3", "No Replace - Retired", 1), ("3", "No Replace - Surplus", 4),
     ]
 
 
@@ -113,15 +123,20 @@ def seed(conn, rng_seed: int = 7):
                      " VALUES (?,?,?,?,?,?,0,'')", (_iso(when), d["id"], to, cc, subject, body))
         add(d, "email", f"Email to {to}: \"{subject}\" — saved to outbox", when)
 
-    sched_i = 0
+    sched_i = ns_i = 0
     for d in rows:
         st = d["status"]
         created = now - timedelta(days=rng.randint(40, 70))
         add(d, "system", "Imported from tracker CSV", created)
         if st in ("Replace",):
             d["tech"] = d["tech"] or rng.choice(TECHS)
+        if st == "Ticket Created":   # REQ# exists, user not emailed yet
+            req += rng.randint(3, 400)
+            d["req_number"] = f"REQ0{req}"
+            add(d, "status", "Replace → Ticket Created", now - timedelta(days=rng.randint(1, 4)), d["tech"])
         if st in ("Needs Scheduling", "Scheduled", "Deployed", "Complete"):
-            asked = now - timedelta(days=rng.randint(1, 15) if st == "Needs Scheduling"
+            # Fixed ages for the few waiting users: none, 1 and 2 reminders, then escalated.
+            asked = now - timedelta(days=NS_AGES[ns_i % len(NS_AGES)] if st == "Needs Scheduling"
                                     else rng.randint(9, 16) if st == "Scheduled" else rng.randint(8, 56))
             d["scheduling_requested_at"] = d["last_contacted_at"] = _iso(asked)
             has_ticket = not (st == "Needs Scheduling" and rng.random() < 0.3)
@@ -139,6 +154,7 @@ def seed(conn, rng_seed: int = 7):
                 add(d, "ticket", "Ticket needed: create it in the Service Dashboard, then paste the REQ# here.", asked)
 
             if st == "Needs Scheduling":
+                ns_i += 1
                 age = (now - asked).days
                 reminders = min(config.MAX_REMINDERS, int(age // config.REMINDER_INTERVAL_DAYS))
                 last = asked
